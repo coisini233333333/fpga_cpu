@@ -1,0 +1,18 @@
+# Generated artifacts and local configuration
+build/
+output/
+.Xil/
+*.jou
+*.log
+*.wdb
+*.vcd
+*.bit
+*.dcp
+*.xsa
+*.zip
+.env
+.env.*
+__pycache__/
+.venv/
+target/
+# Never commit credentials or vendor installation files.
