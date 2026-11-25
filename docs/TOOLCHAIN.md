@@ -51,7 +51,7 @@ IR不暴露ROB、物理寄存器或微地址；同一程序在不同后端实现
 
 manifest字段至少包含：`format_version, isa_version, profile, entry_word, segments, total_payload_bytes, payload_crc32, source_sha256, toolchain_version`。段地址以字计，段长度和串口payload以字节计，字节序little-endian。padding/未初始化变量如何清零由打包器生成明确段，不能依赖上一次运行RAM内容。
 
-course入口范围00H～FFH；advanced只能在定义代码段首字启动。输入参数首版通过镜像中的命名数据符号赋值，或停机时由host写指定数据段后重新校验；不增加未定义的寄存器传参ABI。fpga_main结果返回ACC（16位），MR可作为乘积高位独立读取；若未来前端需要32位返回，需另行制定可生成MR赋值的后端和ABI，不与当前16位返回混淆。
+course入口范围00H～FFH；advanced只能在定义代码段首字启动。输入参数首版只通过镜像中的命名数据符号赋值，参数改变需重新打包、BEGIN_LOAD整个镜像并回读校验，不提供隐含的停机补丁写路径；不增加未定义的寄存器传参ABI。fpga_main结果返回ACC（16位），MR可作为乘积高位独立读取；若未来前端需要32位返回，需另行制定可生成MR赋值的后端和ABI，不与当前16位返回混淆。
 
 高级无栈ABI：内联后每个调用点拥有独立静态局部槽，禁止递归/取局部地址逃逸。后续若支持实际CALL/RET、可重入函数，需要单独加入SP、调用约定、保存寄存器及栈溢出检查，提升ISA版本。用户当前不要求OS，所以不将此扩展隐含为完成条件。
 
