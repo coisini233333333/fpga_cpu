@@ -1,70 +1,59 @@
-# 语言与编译工具链 v0.1
+# 工具链与程序镜像
 
-状态：首发建议C++17受限子集；Rust保留为第二语言候选，等待用户审阅。编译器、IR及镜像格式尚未实现。
+[项目首页](../README.md) · [编译器用法](../compiler/README.md) · [指令编码](ISA_MICROCODE.md) · [串口下载](SERIAL_BOARD.md)
 
-## 1. 路线选择
+## 开发环境
 
-采用Clang LibTooling解析真实C++ AST，白名单检查可接受节点，降低到自研IR和自定义ISA后端；不自行冒充完整C++解析器，也不把Clang默认目标机器码直接下载到CPU。固定LLVM/Clang版本及编译参数；前端的宿主数据模型、整数提升必须明确，不能直接用宿主`sizeof`推断16位目标ABI。
+| 要做的事 | 工具 |
+| --- | --- |
+| 编译、汇编、运行参考模型 | Python 3.10+，只用标准库 |
+| 使用 USB-UART | Python 和 [pyserial](../host/requirements.txt) |
+| 运行图形界面 | 再加 Tkinter，可用 `python -m tkinter` 检查 |
+| RTL 仿真、构建与 JTAG 调试 | Windows PowerShell、Vivado 2025.2，安装时选择 Artix-7 器件支持和线缆驱动。7020 构建另需 Zynq-7000 支持 |
 
-Rust两个选项需要明确区分：
+从项目根目录创建独立环境。下列命令直接调用环境中的解释器，适用于没有启用 PowerShell 激活脚本的机器。
 
-1. **自制Rust语法子集前端**：可复用IR，但需要自己定义语义和检查；没有借用检查/完整语言语义时只能称Rust风格教学子集，不能称完整Rust编译器。
-2. **真实rustc前端+自定义后端**：依赖自定义代码生成或LLVM后端、目标数据布局、core运行时及版本维护；仅写target JSON或`#![no_std]`不会自动支持这颗新ISA。它是独立后续项目，不作为首版既定能力。
-
-自研后端和可控受限语言比同时维护两套完整前端优先。若用户把真实Rust作为必需项，应重新评审工具链范围，必要时另选标准ISA；不能静默替换课程微程序核。
-
-## 2. 首发语言白名单
-
-| 功能 | course目标 | advanced目标 |
-|---|---|---|
-| 单源文件、fpga_main入口、整数/布尔常量 | 必须 | 必须 |
-| int16_t/uint16_t、bool、赋值、局部/全局变量 | 静态分配 | 静态分配 |
-| 加减乘、按位与或非、左右移 | 必须，必要时软件展开 | 必须 |
-| == != < <= > >=、逻辑短路 | 必须，避免符号溢出误判 | 必须 |
-| if/else、while、for、break/continue | 必须 | 必须 |
-| 非递归、可内联的纯函数 | 展开后容量足够才允许 | 必须，静态克隆局部变量 |
-| 固定长度数组 | 编译期常量下标 | 后续动态下标，LDIND/STIND |
-| 自由指针、函数指针、递归 | 拒绝 | 本期拒绝 |
-| 类/继承/虚函数/模板实例化、异常、RTTI | 拒绝 | 拒绝 |
-| 动态内存、线程、标准容器、IO流 | 拒绝 | 拒绝 |
-| 浮点、除法/取模、64位算术 | 本期拒绝 | 本期拒绝 |
-
-`#include`只允许项目提供的定宽整数声明头；不搜索用户任意头文件。源程序使用普通函数`int16_t fpga_main()`作为约定入口，避免将标准C++的main返回类型错误改成int16_t；编译器生成裸机启动入口和末尾HALT，不链接宿主C运行时。`emit_result(v)`作为编译期intrinsic指定最终结果；不要求课程核新增MMIO指令。主机读取结束快照，advanced可另外增加受序列化保护的运行中输出intrinsic。
-
-**整数语义必须保持诚实：**基于C++ AST时，16位类型可能提升至32位int。IR至少显式表达i1/i16/i32、有符号性、截断与扩展；不能把所有表达式默默改成16位回绕。首版后端对不能证明在16位语义内等价的i32运算，采用已验证的多字软件序列或报“不支持”，不错误生成低16位近似。乘法的宽结果可利用MR:ACC，其他多字运算需要专用测试。C++未定义的有符号溢出不作为正常输入结果，编译模式可增加检查并fault-stop；无符号转换/回绕按明确定宽语义处理。合法移位范围和负数右移规则按锁定的C++17子集定义，遇含混实现定义情况拒绝或显式规定。
-
-比较不能总是`SUB; JMPGEZ`：a-b可能有符号溢出。先比较符号，异号直接判定，同号再减法；相等/不等通过有界控制流展开。未支持的运算必须给出带行列号诊断，而不是产生错误机器码。
-
-## 3. 编译链路与产物
-
-```text
-.cpp → Clang AST → 子集/类型检查 → 显式定宽IR
-     → 常量传播/CFG简化/有限内联 → 两profile指令选择
-     → 带标签汇编 → 两遍汇编/地址布局 → .bin + manifest.json
+```powershell
+python -m venv .venv
+$py = ".\.venv\Scripts\python.exe"
+& $py -m pip install -r host/requirements.txt
+New-Item -ItemType Directory -Force build/demo | Out-Null
+& $py compiler/fpga_cc.py examples/sum_1_100.cpp --profile advanced -o build/demo/sum
+& $py model/fpga_sim.py build/demo/sum.manifest.json
 ```
 
-产物包括`.asm`、`.bin`、`.mem`、`.coe`、源码位置映射、机器码反汇编、编译器版本/目标profile/ISA版本/镜像摘要。两遍汇编处理标签与两字指令长度；链接检查代码/静态数据/常量/输出区域重叠。course超过256字必须报错，不能静默换advanced ISA；宽地址指令长度也计入容量。
+Vivado 的路径参数与脚本入口见 [构建指南](../scripts/README.md)。Windows 上若 XSim 的子进程无法处理路径，可在短英文目录下运行源码副本。复制源码即可，无需复制旧的 build 或虚拟环境。
 
-IR不暴露ROB、物理寄存器或微地址；同一程序在不同后端实现应保持相同ISA可观察行为。第一版只做常量传播和死代码等易核对优化；O0/O1都与IR解释器及ISA模型对照，不将错误优化归为硬件问题。
+## 源程序约定
 
-## 4. 镜像与运行契约
+程序只有一个无参数入口 `fpga_main()`，返回类型可为 `int16_t`、`uint16_t` 或 `bool`。局部变量在编译时分配内存地址，表达式当前值放在 ACC 中。返回语句把返回值留在 ACC，再执行 HALT。布尔值统一为 0 或 1。
 
-manifest字段至少包含：`format_version, isa_version, profile, entry_word, segments, total_payload_bytes, payload_crc32, source_sha256, toolchain_version`。段地址以字计，段长度和串口payload以字节计，字节序little-endian。padding/未初始化变量如何清零由打包器生成明确段，不能依赖上一次运行RAM内容。
+[解析器与代码生成器](../compiler/fpga_cpu_compiler/restricted_cpp.py) 直接处理这一语法子集。循环生成标签与跳转，短路表达式生成条件分支，定宽算术保留低 16 位。若两个有符号数异号，直接用减法结果的符号判断大小可能溢出。生成器先检查两侧符号，再对同号值作差。这也是简单的循环条件会生成多条指令的原因。
 
-course入口范围00H～FFH；advanced只能在定义代码段首字启动。输入参数首版只通过镜像中的命名数据符号赋值，参数改变需重新打包、BEGIN_LOAD整个镜像并回读校验，不提供隐含的停机补丁写路径；不增加未定义的寄存器传参ABI。fpga_main结果返回ACC（16位），MR可作为乘积高位独立读取；若未来前端需要32位返回，需另行制定可生成MR赋值的后端和ABI，不与当前16位返回混淆。
+手写汇编可跳过语言前端。下面的乘法例应得到 ACC = 30、MR = 0。
 
-高级无栈ABI：内联后每个调用点拥有独立静态局部槽，禁止递归/取局部地址逃逸。后续若支持实际CALL/RET、可重入函数，需要单独加入SP、调用约定、保存寄存器及栈溢出检查，提升ISA版本。用户当前不要求OS，所以不将此扩展隐含为完成条件。
-
-## 5. 工具命令接口草案
-
-以下只是未来CLI契约，不是目前可执行命令：
-
-```text
-fpga-cc demo.cpp --profile course --emit asm,bin,manifest
-fpga-sim demo.manifest.json --trace commit.jsonl
-fpga-host --port COMx load demo.manifest.json
-fpga-host --port COMx status       # 看到ARMED后按键启动
-fpga-host --port COMx result       # DONE/FAULT含run_id和快照
+```powershell
+& $py compiler/fpga_asm.py examples/multiply.asm --profile advanced -o build/demo/multiply
+& $py model/fpga_sim.py build/demo/multiply.manifest.json
 ```
 
-首版CLI优先，图形上位机为非阻塞增强项。编译在上位机完成，FPGA上不放编译器、解释器或OS；软核执行的是自定义ISA机器码。
+## 镜像文件之间的关系
+
+[汇编器](../compiler/fpga_cpu_compiler/assembler.py) 先计算标签的字地址，再编码每条指令。输出从字地址零开始，直到最后一个已分配字。`.org` 跳过的空间按零填充。二进制文件中每个字低字节在前。文本形式的 `.mem` 和 `.coe` 则按完整机器字书写。
+
+| 清单字段 | 含义 | 维护时要注意 |
+| --- | --- | --- |
+| `profile` | 目标配置 | CLI 会和 HELLO 返回值核对 |
+| `binary` | 二进制文件名 | 相对于清单所在目录解析 |
+| `entry_word` | 启动时加载到 PC 的地址 | 单位为字 |
+| `segments` | 当前为一段连续镜像 | 字数乘二等于字节数 |
+| `total_payload_bytes` | 原始二进制长度 | 不计串口帧头、CRC 和分隔符 |
+| `payload_crc32` | 整个二进制的 CRC | 可用 Python 的 `zlib.crc32` 重算 |
+| `symbols` | 标签到字地址的映射 | 用于定位变量和分支 |
+| `source_sha256` | 汇编器输入文本的 SHA-256 | C++ 路径中对应生成的汇编文本 |
+
+上位机解析清单后把入口、字数和 CRC 放进 BEGIN_LOAD，再把二进制内容分块发送。板端无需解析 JSON。示例中的变量地址可用 `symbols` 查找，停机后再用 [read-word](../host/README.md) 检查内存。
+
+## 如何定位编译错误
+
+先查看生成的汇编。标签和跳转不符合预期时，检查语法树与代码生成。汇编正确但机器字错误时，核对两遍汇编的地址步长。模型结果正确而板端结果异常时，先检查镜像 CRC、目标配置和入口，再用 [差分仿真](VERIFICATION_PLAN.md) 缩小范围。

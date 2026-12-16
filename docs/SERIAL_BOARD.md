@@ -1,74 +1,64 @@
-# UART 下载、运行及板级交互 v0.1
+# 从串口下载到读取结果
 
-所有字段为待实施的协议设计。用户“案件后”按“按键后”理解：下载完成不自动运行，必须按启动键。软件RUN命令仅作为可关闭的开发便利功能。
+[项目首页](../README.md) · [上位机操作](../host/README.md) · [加载器 RTL](../rtl/soc/uart/README.md) · [帧字段与错误码](WIRE_V1.md)
 
-## 1. 运行控制
+一次下载建立一个会话。一条命令发送后，客户端等待与该请求匹配的响应，再发送下一条。串口参数为 115200、8 位数据、无校验、1 位停止位。
 
-```text
-RESET → IDLE → LOADING → VERIFYING → ARMED → RUNNING → DONE
-                       ↘ ERROR                 ↘ FAULT / STOPPED
+## 一次正常运行
+
+```mermaid
+sequenceDiagram
+    participant H as 上位机
+    participant L as 加载器
+    participant M as 主存
+    participant C as CPU
+    H->>L: HELLO
+    L-->>H: course 或 advanced
+    H->>L: BEGIN_LOAD（入口、字数、CRC）
+    L->>C: 复位
+    loop 按字节偏移递增
+        H->>L: WRITE_BLOCK
+        L->>M: 每两字节写一个字
+        L-->>H: ACK
+    end
+    H->>L: END_LOAD
+    M-->>L: 顺序回读镜像
+    L-->>H: 校验通过，已就绪
+    H->>L: RUN（也可按 KEY2）
+    L->>C: 从入口开始取指
+    loop 等待终态
+        H->>L: STATUS
+        L-->>H: 当前状态和计数
+    end
+    C-->>L: 结束
+    H->>L: RESULT
+    L-->>H: 状态、运行编号、ACC、MR、PC、时钟与提交数
 ```
 
-- `LOADING`期间CPU保持复位/停机；指令、数据和微架构队列不能运行。
-- `VERIFYING`检查段范围、profile、版本、长度及全镜像CRC，再从实际RAM回读重算CRC；不能只验证串口收到的字节。
-- `ARMED`表示镜像完整且入口有效；按键事件原子启动一次，分配run_id，清空ROB/IQ、失效旧响应，加载入口PC。
-- `RUNNING`拒绝所有写RAM/重装镜像命令，允许STATUS、结果事件接收和STOP。停机前不允许host读造成不一致的live内存快照。
-- `DONE`锁存已提交结果；`FAULT`记录故障指令PC/原因，不能显示成正常完成。
-- 重复按键、键保持或抖动不能重复运行。DONE再次启动默认禁用，必须重新ARM；重新执行需要恢复镜像初始数据，避免上次变量残留。
-- RESET可从任意状态中止，镜像valid清零。只复位CPU与完整重新装载不同；不能把已修改数据错误地标为原始已验证镜像。
+图中省略了部分命令应答。RUN 的 ACK 表示启动请求已被接受。即使程序很短，也应根据返回状态判断它是否正常结束。
 
-核外RAM端口A供取指，端口B由LSU与loader按状态仲裁；loader在CPU运行时绝不驱动写使能。结果快照通过独立寄存器给UART/显示，不偷读未提交PRF。
+## 状态、指示灯与下一步
 
-## 2. 字节与帧编码
+LED 按逻辑值 `led[1:0]` 排列。几个状态共用同一组灯，精确状态从串口读取。
 
-8N1，无硬件流控；默认115200 baud，实际时钟确定后给出分频误差。UART RX两级同步，使用采样与起止位校验，帧错误丢弃。host至FPGA采用停等协议，一帧得到ACK后才发下一帧，避免无界FIFO。
+| 编号 | 状态 | LED | 含义与操作 |
+| --- | --- | --- | --- |
+| 0 | IDLE | 00 | 等待下载 |
+| 1 | LOADING | 00 | 按连续偏移写入镜像 |
+| 2 | VERIFYING | 00 | 等待回读 CRC 结束 |
+| 3 | ARMED | 01 | 可以按 KEY2 或发送 RUN |
+| 4 | RUNNING | 01 | 轮询状态，必要时发送 STOP |
+| 5 | DONE | 10 | 正常结束，读取结果 |
+| 6 | FAULT | 11 | 检查 PC 附近的指令编码与访问地址 |
+| 7 | STOPPED | 00 | 已主动停止，可以重新装载 |
+| 8 | ERROR | 11 | 镜像校验失败，重新下载 |
 
-使用COBS编码整帧，以`00`分隔，接收器设最大编码长度和帧间超时以重新同步。未编码体为：
+RUN 只在 ARMED 时有效。程序运行中可能改写数据区，再次运行同一示例时重新下载即可恢复初始数据。STOP 允许高级核排空已经分配的指令。RESET 使控制器回到 IDLE。停止后检查状态，避免把中途的 ACC 当成正常返回值。
 
-| 字段 | 字节数 | 定义 |
-|---|---:|---|
-| version | 1 | 协议版本，初始1 |
-| type | 1 | 命令/响应类型 |
-| session_id | 4 | 每次装载协商的会话编号 |
-| seq | 2 | 会话内请求编号 |
-| payload_len | 2 | 最大256字节 |
-| payload | 0～256 | 按type定义 |
-| crc32 | 4 | 覆盖以上全部未编码头和payload |
+## 三个常见问题
 
-多字节整数little-endian。CRC采用CRC-32/ISO-HDLC：poly正常形式0x04C11DB7（反射实现0xEDB88320），init/xorout均FFFFFFFF，refin/refout=true，ASCII `123456789`检查值CBF43926。帧CRC和全镜像CRC目的不同，均保留；CRC不是认证机制。
+- **下载较大程序时出现偏移错误**。检查 WRITE_BLOCK 的偏移是否按字节累计。每块最多 252 字节数据，另有 4 字节偏移。入口地址和 READ_BLOCK 地址按字计算。
+- **另开一个终端后命令被拒绝**。命令行工具按串口保存会话编号和下一个序号。关闭同时使用该端口的其他客户端。板卡重新配置后，重新执行 load 建立会话。
+- **收不到有效帧**。先确认串口号、波特率和位流，检查接收帧末尾的零分隔符。帧校验错误会导致请求被丢弃。整幅镜像校验出错则发生在 END_LOAD 的回读阶段。
 
-最大未编码270字节，最大COBS编码272字节，另一个分隔字节。RX至少预留完整最大帧缓冲和处理余量。第一版吞吐不追求乱序分包。
-
-## 3. 命令
-
-| type建议值 | 名称 | 作用 |
-|---|---|---|
-| 01 | HELLO | 返回版本、profile、主存容量、功能位 |
-| 02 | BEGIN_LOAD | 入口、长度、段表、镜像CRC，失效旧镜像 |
-| 03 | WRITE_BLOCK | `offset_bytes:u32 + data`；最多252数据字节 |
-| 04 | END_LOAD | 检查覆盖完整性并从RAM回读验证，成功ARMED |
-| 05 | STATUS | 返回loader/CPU状态、run_id |
-| 06 | READ_BLOCK | 仅停机可用，回读内存 |
-| 07 | RUN | 开发模式可选；正常展示用实体按键 |
-| 08 | STOP | 停止派发，排空后返回STOPPED状态，不等同HALT成功 |
-| 09 | RESET | 中止，清空镜像valid及在途状态 |
-| 0A | RESULT | 查询最近结果，按run_id去重 |
-| 80/81/82 | ACK/NACK/EVENT | 带原seq/type及错误码/运行编号 |
-
-BEGIN_LOAD和WRITE_BLOCK的精确段表二进制schema在M0与manifest同步冻结，固定字段长度与边界均需测试。RAM写入按字对齐，offset/data长度必须为偶数。使用从0开始连续offset，不接受空洞/重叠/乱序块；包含全部初始化数据及必要padding。
-
-host超时建议1秒、最多3次重试，是初始可配置值。FPGA对同session+seq+相同内容的重发返回缓存ACK，不重复副作用；同seq不同内容必须NACK。seq在单会话禁止回绕，达到上限重新HELLO/BEGIN_LOAD。重新连接后的旧包不能混入新会话。
-
-无效CRC/超长帧/非法状态不得写RAM。即使部分块写入，镜像valid仍为0，按键不能启动。运行事件可异步插在完整响应帧之间，TX仲裁必须以完整帧为单位；host用type/session/run_id区分ACK和运行事件。EVENT丢失时可RESULT查询，不能只依赖单次串口输出。
-
-## 4. 结果与显示
-
-结果快照至少包含：profile/isa_version、session_id、run_id、DONE/FAULT/STOPPED、fault_code、fault_pc、last_retired_pc、next_pc、ACC、MR、周期数、退休指令数和可选结果内存段。时间计数器建议64位，区分停机时刻与最后退休时刻。
-
-UART结果是必需验收路径；板载显示是按板资源选择的适配层：
-
-- LED显示ARMED/RUNNING/DONE/FAULT，不能仅凭一个LED表示运算数值正确。
-- 数码管可分页显示ACC/MR十六进制或有符号十进制；显示内容来自已提交快照。
-- 若板卡没有数码管，采用UART+状态LED完成本期需求；外接显示不作为默认硬件假设。
-
-实体按键在系统时钟域同步后消抖（初始目标20ms），产生一个时钟周期启动事件；用户按住不重复触发。按键/LED极性、系统时钟和PL串口引脚待原理图确定，不写虚构XDC。按键只产生enable，禁止将机械按键直接作为CPU时钟。
+维护客户端时从 [FpgaClient](../host/fpga_cpu_host/client.py) 的 `load` 和 `_request` 入手。板端对应 [image_loader.sv](../rtl/soc/image_loader.sv) 的 `HANDLE`、`WRITE`、`READ_CRC` 和 `REPLY`。

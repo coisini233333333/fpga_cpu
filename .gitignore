@@ -6,6 +6,9 @@ output/
 *.log
 *.wdb
 *.vcd
+*.pb
+xsim.dir/
+dfx_runtime.txt
 *.bit
 *.dcp
 *.xsa
@@ -15,4 +18,12 @@ output/
 __pycache__/
 .venv/
 target/
+host/.fpga_cpu_sessions.json
 # Never commit credentials or vendor installation files.
+vivado/**/*.cache/
+vivado/**/*.gen/
+vivado/**/*.hw/
+vivado/**/*.ip_user_files/
+vivado/**/*.runs/
+vivado/**/*.sim/
+vivado/**/*.xpr.backup*
