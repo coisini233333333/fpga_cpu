@@ -1,17 +1,17 @@
 `timescale 1ns/1ps
 `default_nettype none
-// 只向高级核提供讲义定义的 256 个字。取指、数据读取和写回共享同一主存。
+// 只向课程核提供讲义定义的 256 个字。取指、数据读取和写回共享同一主存。
 // 机器字直接摘自讲义，避免汇编器和 RTL 的同一处错误相互抵消。
 module tb_course_isa;
-    logic clk = 0, rst = 1, start = 0, stop = 0;
+    logic clk = 0, rst = 1, start = 0, stop = 0;  // 初始保持复位，等待测试激励
     logic [15:0] entry = 0, limit = 256;
     wire running, done, fault, dw;
     wire [15:0] acc, mr, pc, ia, da, wd;
     wire [31:0] cycles, retired;
     logic [15:0] iq, dq;
-    logic [15:0] ram [0:255];
-    integer stores;
-    cpu_advanced dut (.*);
+    logic [15:0] ram [0:255];  // 共享双端口模拟主存
+    integer stores;  // 捕获有效主存写入次数
+    cpu_course dut (.step_enable(1'b1), .debug_front(), .debug_br(), .*);
     always #10 clk = ~clk;
     always @(posedge clk) begin
         iq <= ram[ia[7:0]];
@@ -66,6 +66,12 @@ module tb_course_isa;
         if (ram['ha4] !== 5050 || ram['ha3] !== 16'hffff ||
             acc !== 16'hffff || pc !== 12 || mr !== 0) $fatal(1,"Course sum failed");
         $display("PASS course sum M[A4]=5050 ACC=FFFF cycles=%0d",cycles);
+        // 验收波形只保留这一段完整的课程求和程序。独立 plusarg 避免后续
+        // 乘法和逻辑运算子测试混入同一份 WDB。
+        if ($test$plusargs("ACCEPTANCE_ONLY")) begin
+            $display("PASS acceptance-only complete program trace");
+            $finish;
+        end
         multiply(6,5);
         multiply(-6,5);
         multiply(-6,-5);
@@ -78,7 +84,7 @@ module tb_course_isa;
         execute(8,1);
         if (ram['ha3] !== 16'h4007 || acc !== 16'h800e || pc !== 9)
             $fatal(1,"Logic, shift or JMP failed");
-        $display("PASS all 13 legacy opcodes on advanced core");
+        $display("PASS all 13 legacy opcodes on course core");
         $finish;
     end
 endmodule

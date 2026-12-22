@@ -60,6 +60,8 @@ def main() -> int:
     p_load.add_argument("manifest", type=Path)
     sub.add_parser("status"); sub.add_parser("result"); sub.add_parser("run"); sub.add_parser("stop"); sub.add_parser("reset")
     p_read = sub.add_parser("read-word"); p_read.add_argument("address", type=lambda v: int(v, 0))
+    for command in ("debug-run", "step", "instruction-step", "regs", "resume"):
+        sub.add_parser(command)
     sub.add_parser("selftest")
     args = parser.parse_args()
     if args.cmd == "selftest":
@@ -73,6 +75,8 @@ def main() -> int:
     client = client_from_args(args)
     # 每次连接先协商 bitstream 所选的 CPU 配置，避免错误镜像进入主存。
     profile = client.hello()
+    if profile != 0:
+        raise HostError("Please program the course CPU bitstream")
     if args.cmd == "load":
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         if manifest["profile"] != {0: "course", 1: "advanced"}.get(profile):
@@ -97,6 +101,11 @@ def main() -> int:
             elif args.cmd == "run": client.run(); print("RUN accepted")
             elif args.cmd == "stop": client.stop(); print("STOP accepted")
             elif args.cmd == "reset": client.reset(); print("RESET accepted")
+            elif args.cmd == "debug-run": client.debug_run(); print("Debug paused")
+            elif args.cmd == "step": print(json.dumps(client.debug_snapshot(step=True), indent=2))
+            elif args.cmd == "instruction-step": print(json.dumps(client.debug_snapshot(instruction=True), indent=2))
+            elif args.cmd == "regs": print(json.dumps(client.debug_snapshot(), indent=2))
+            elif args.cmd == "resume": client.debug_resume(); print("Continuous run resumed")
             elif args.cmd == "read-word": print(f"0x{client.read_word(args.address):04X}")
         finally:
             save_session(args, client)

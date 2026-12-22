@@ -17,7 +17,7 @@ def main() -> int:
     """解析参数、调用两遍汇编器，并列出已落盘的文件。"""
     p = argparse.ArgumentParser(description="fpga_cpu two-pass assembler")
     p.add_argument("source", type=Path, help="输入 .asm 文件")
-    p.add_argument("--profile", choices=("course", "advanced"), default="course",
+    p.add_argument("--profile", choices=("course",), default="course",
                    help="选择课程版或高级版指令编码")
     p.add_argument("-o", "--output", type=Path, required=True, help="output stem, without extension")
     args = p.parse_args()

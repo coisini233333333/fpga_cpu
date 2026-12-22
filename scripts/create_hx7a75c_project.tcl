@@ -1,4 +1,4 @@
-# Create a browsable Vivado project for the HX7A75C advanced CPU.
+# Create a browsable Vivado project for the HX7A75C course CPU.
 #
 # Usage from the repository root:
 #   vivado -mode batch -source scripts/create_hx7a75c_project.tcl
@@ -32,7 +32,7 @@ if {$argc == 2} {
 
 # Replacing an existing .xpr is deliberately opt-in.  This protects waveform
 # setups and GUI preferences a maintainer may have saved in the project.
-set project_name fpga_cpu_advanced_hx7a75c
+set project_name fpga_cpu_course_hx7a75c
 set project_file [file join $project_dir "$project_name.xpr"]
 if {[file exists $project_file] && !$replace_existing} {
     error "Project already exists: $project_file. Re-run with -force to recreate it."
@@ -55,11 +55,8 @@ set_property source_mgmt_mode All [current_project]
 cd $project_dir
 set rel_root $repo_root
 
-# Keep every design file in its original source directory.  Adding the course
-# core as a library source makes its implementation available for inspection;
-# the selected synthesis top still instantiates only the advanced core.
+# Keep the course RTL in its original source directory.
 set synth_sources [concat \
-    [lsort [glob -nocomplain -directory [file join $rel_root rtl advanced] *.sv]] \
     [lsort [glob -nocomplain -directory [file join $rel_root rtl course] *.v]] \
     [lsort [glob -nocomplain -directory [file join $rel_root rtl soc] *.sv]]]
 if {[llength $synth_sources] == 0} {
@@ -79,7 +76,6 @@ if {![file exists $constraint]} {
 add_files -norecurse -fileset constrs_1 $constraint
 
 set_property top fpga_cpu_top [get_filesets sources_1]
-set_property generic "ADVANCED=1" [get_filesets sources_1]
 
 # Each test bench gets its own simulation fileset.  In the GUI choose the set
 # in Flow Settings, then click Run Simulation.  Every set inherits sources_1,
@@ -100,9 +96,8 @@ proc create_simset {name top files} {
 }
 
 set sim_dir [file join $rel_root sim]
-create_simset sim_1 tb_advanced [list [file join $sim_dir tb_advanced.sv]]
-create_simset sim_course tb_course [list [file join $sim_dir tb_course.sv]]
-create_simset sim_serial_advanced tb_serial [list [file join $sim_dir tb_serial.sv]]
+create_simset sim_1 tb_course [list [file join $sim_dir tb_course.sv]]
+create_simset sim_serial_course tb_serial [list [file join $sim_dir tb_serial.sv]]
 if {[file exists [file join $sim_dir tb_course_isa.sv]]} {
     create_simset sim_course_isa tb_course_isa [list [file join $sim_dir tb_course_isa.sv]]
 }
@@ -114,5 +109,5 @@ close_project
 
 puts "VIVADO_PROJECT=$project_file"
 puts "ACTIVE_SIMSET=sim_1"
-puts "SYNTHESIS_TOP=fpga_cpu_top (ADVANCED=1)"
+puts "SYNTHESIS_TOP=fpga_cpu_top"
 

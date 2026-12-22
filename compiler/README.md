@@ -18,10 +18,10 @@ C++ 源码 ── fpga_cc.py ──> 可审阅 .asm ── assembler.py ──> 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
 # 将受限 C++ 编译为高级 CPU 可下载镜像
-python compiler/fpga_cc.py examples/sum_1_100.cpp --profile advanced -o build/sum
+python compiler/fpga_cc.py examples/sum_1_100.cpp --profile course -o build/sum
 
 # 汇编人工编写的高级版程序
-python compiler/fpga_asm.py examples/multiply.asm --profile advanced -o build/multiply
+python compiler/fpga_asm.py examples/multiply.asm --profile course -o build/multiply
 
 # 以独立 ISA 语义模型运行编译产物
 python model/fpga_sim.py build/sum.manifest.json
@@ -57,7 +57,7 @@ int16_t fpga_main() {
 
 机器整数始终按 16 位处理。`int16_t` 比较采用有符号规则，`uint16_t` 采用无符号规则。混用两者的比较会报错，编写程序时应让参与比较的变量使用相同类型。右移为逻辑右移，移位量必须是 0 到 15 的编译期常数。
 
-当前前端不包含函数调用、数组、指针、结构体、递归、动态内存、浮点数、预处理器或标准库。它也不会对源程序做指令调度。高级 CPU 的依赖检查与动态发射属于硬件逻辑，见 [高级核说明](../rtl/advanced/README.md)。
+当前前端不包含函数调用、数组、指针、结构体、递归、动态内存、浮点数、预处理器或标准库。它也不会对源程序做指令调度。生成的机器指令按顺序由课程核执行。
 
 ## 汇编语言
 
@@ -69,8 +69,8 @@ int16_t fpga_main() {
 ; 将 6 乘以 5，ACC 最终为 30
 .entry start
 start:
-  LOAD16 a
-  MPY16 b
+  LOAD a
+  MPY b
   HALT
 a: .word 6
 b: .word 5

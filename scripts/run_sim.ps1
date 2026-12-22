@@ -1,6 +1,6 @@
 param(
-    [ValidateSet('course','advanced','isa_advanced','serial_course','serial_advanced','differential_course','differential_advanced')]
-    [string]$Suite='serial_advanced',
+    [ValidateSet('course','isa_course','serial_course','differential_course')]
+    [string]$Suite='serial_course',
     [string]$VivadoBin='G:\AMDDesignTools\2025.2\Vivado\bin',
     [string]$Python=''
 )
@@ -8,10 +8,10 @@ param(
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 # 套件名决定 CPU 配置、测试顶层和是否包含 UART 或差分参考模型。
-$profile=if($Suite.EndsWith('advanced')) { 'advanced' } else { 'course' }
+$profile='course'
 $isSerial=$Suite.StartsWith('serial')
 $isDifferential=$Suite.StartsWith('differential')
-$top=if($isSerial) { 'tb_serial' } elseif($isDifferential) { 'tb_differential' } elseif($Suite -eq 'isa_advanced') { 'tb_course_isa' } else { "tb_$profile" }
+$top=if($isSerial) { 'tb_serial' } elseif($isDifferential) { 'tb_differential' } elseif($Suite -eq 'isa_course') { 'tb_course_isa' } else { "tb_$profile" }
 $baseOut=Join-Path $root "build\sim_$Suite"
 $out=Join-Path $baseOut ((Get-Date -Format 'yyyyMMdd_HHmmss')+'_'+[guid]::NewGuid().ToString('N').Substring(0,6))
 New-Item -ItemType Directory -Force -Path $out | Out-Null

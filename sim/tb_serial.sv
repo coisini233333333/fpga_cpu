@@ -2,22 +2,17 @@
 // 串口协议级回归。这里驱动的是 UART 的每一位，不直接调用 image_loader，
 // 因此可同时检查帧封装、COBS、CRC、镜像装载、按键启动与结果回传。
 module tb_serial;
-`ifdef COURSE
-    localparam bit ADVANCED=0;
-`else
-    localparam bit ADVANCED=1;
-`endif
-    // 1.6 MHz / 100 kbaud = 16 个仿真时钟每位，缩短仿真但保持 UART 时序关系。
     localparam integer TICKS=16;
-    reg clk=0,rst_n=0,key_n=1,rx=1;
+    reg clk=0,rst_n=0,key_n=1,rx=1;  // 时钟、低有效复位和按键，RX初始空闲
     wire tx;
     wire [1:0] led;
-    fpga_cpu_top #(.ADVANCED(ADVANCED),.CLK_HZ(1600000),.BAUD(100000),.BUTTON_TICKS(8))
-    dut(clk,rst_n,key_n,rx,tx,led);
+    wire [7:0] seg_n, seg_sel;
+    fpga_cpu_top #(.CLK_HZ(1600000),.BAUD(100000),.BUTTON_TICKS(8))
+    dut(clk,rst_n,key_n,rx,tx,led,seg_n,seg_sel);
     always #5 clk=~clk;
     // 第二个 UART 接收器只观察 DUT 的 TX，并把应答字节还原给测试平台。
-    wire [7:0] observed;
-    wire observed_valid;
+    wire [7:0] observed;  // 测试端UART解出的字节
+    wire observed_valid;  // 收到完整字节的脉冲
     wire unused;
     uart_phy #(.TICKS(TICKS)) monitor(clk,!rst_n,tx,unused,observed,observed_valid,8'b0,1'b0,);
     byte unsigned packet[0:271], encoded[0:274], incoming[0:274], reply[0:271];
@@ -100,7 +95,7 @@ module tb_serial;
         rst_n=1;
         repeat(10) @(negedge clk);
         exchange(1,0,0,0);
-        if(reply[12]!=8'(ADVANCED)) $fatal(1,"Wrong profile");
+        if(reply[12]!=0 || reply[13]!=3) $fatal(1,"Wrong HELLO profile or capabilities");
         image_checksum=~step_crc(step_crc(step_crc(step_crc(step_crc(step_crc(
           32'hffffffff,8'h02),8'h02),8'h00),8'h07),8'hba),8'h13);
         {packet[11],packet[10]}=16'd0;
@@ -170,7 +165,62 @@ module tb_serial;
                 $fatal(1,"Compiled C++ image produced wrong result/run_id");
             $display("PASS compiled C++ image over UART, button and result");
         end
-        $display("PASS serial bitstream protocol, CRC rejection, retry, press, result (advanced=%0d)",ADVANCED);
+        begin
+            session=32'h10203045;
+            image_checksum=~step_crc(step_crc(step_crc(step_crc(step_crc(step_crc(
+              32'hffffffff,8'h02),8'h02),8'h00),8'h07),8'hba),8'h13);
+            {packet[11],packet[10]}=16'd0;
+            {packet[13],packet[12]}=16'd3;
+            {packet[17],packet[16],packet[15],packet[14]}=image_checksum;
+            exchange(2,1,8,0);
+            {packet[13],packet[12],packet[11],packet[10]}=32'd0;
+            {packet[19],packet[18],packet[17],packet[16],packet[15],packet[14]}=48'h13ba07000202;
+            exchange(3,2,10,0);
+            exchange(4,3,0,0);
+            exchange(11,4,0,0);
+            exchange(13,5,0,0);
+            if (reply[19][4:0]!=0 || dut.cycles!=0) $fatal(1,"Debug start must pause at CAR 00");
+            exchange(12,6,0,0);
+            if (reply[19][4:0]!=1 || dut.cycles!=1) $fatal(1,"Wrong UART step");
+            exchange(12,6,0,0);
+            if (reply[19][4:0]!=1 || dut.cycles!=1) $fatal(1,"Retransmit stepped again");
+            @(negedge clk); key_n=0; repeat(30) @(negedge clk); key_n=1;
+            exchange(13,7,0,0);
+            if (reply[19][4:0]!=2 || dut.cycles!=2) $fatal(1,"Wrong button step");
+            exchange(15,8,0,0);
+            if (reply[19][4:0]!=0 || dut.cycles!=6 || dut.retired!=1 || dut.acc!=16'h13ba ||
+                {reply[28],reply[27]}!=16'h13ba)
+                $fatal(1,"Instruction step from mid-instruction failed");
+            exchange(15,8,0,0);
+            if (dut.cycles!=6 || dut.retired!=1) $fatal(1,"Instruction retransmit stepped again");
+            exchange(15,9,0,0);
+            if (dut.running || dut.fault || dut.cycles!=10 || dut.retired!=2 || reply[12]!=5)
+                $fatal(1,"HALT instruction step failed");
+            sequence_number=10;
+            repeat(2000) @(negedge clk);
+            wait(seg_sel==8'h01);
+            if(seg_n!=8'hf9) $fatal(1,"Wrong first ACC hex digit");
+            exchange(13,16'(sequence_number),0,0);
+            if({reply[14],reply[13]}!=16'h13ba) $fatal(1,"Wrong final debug snapshot");
+            // 再装载同一镜像，验证恢复运行后也能读取最终 Watch。
+            session=32'h10203046;
+            {packet[11],packet[10]}=16'd0;
+            {packet[13],packet[12]}=16'd3;
+            {packet[17],packet[16],packet[15],packet[14]}=image_checksum;
+            exchange(2,1,8,0);
+            {packet[13],packet[12],packet[11],packet[10]}=32'd0;
+            {packet[19],packet[18],packet[17],packet[16],packet[15],packet[14]}=48'h13ba07000202;
+            exchange(3,2,10,0);
+            exchange(4,3,0,0);
+            exchange(11,4,0,0);
+            exchange(14,5,0,0);
+            wait(dut.run_state==5);
+            exchange(13,6,0,0);
+            if(reply[12]!=5 || {reply[14],reply[13]}!=16'h13ba)
+                $fatal(1,"Wrong final debug snapshot after resume");
+            $display("PASS course microstep, instruction step, retries, button, ACC display and resume");
+        end
+        $display("PASS serial bitstream protocol, CRC rejection, retry, press, result (course)");
         $finish;
     end
     initial begin #40000000; $fatal(1,"Watchdog"); end

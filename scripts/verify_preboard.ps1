@@ -16,12 +16,12 @@ try {
     & $Python -m unittest discover -s tests -p 'host_test_*.py'
     if($LASTEXITCODE -ne 0) { throw 'Host and compiler unit tests failed' }
     # 覆盖两种 CPU、软件参考差分和端到端 UART 加载路径。
-    foreach($suite in @('course','advanced','isa_advanced','differential_course','differential_advanced','serial_course','serial_advanced')) {
+    foreach($suite in @('course','isa_course','differential_course','serial_course')) {
         & (Join-Path $PSScriptRoot 'run_sim.ps1') -Suite $suite -VivadoBin $VivadoBin -Python $Python
     }
     if($Rebuild) {
         # 仅在显式请求时调用耗时较长的实现和位流构建。
-        foreach($profile in @('course','advanced')) {
+        foreach($profile in @('course')) {
             & (Join-Path $PSScriptRoot 'build_7020.ps1') -Profile $profile -VivadoBin $VivadoBin
         }
     }

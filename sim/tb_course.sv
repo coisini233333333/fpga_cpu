@@ -4,16 +4,16 @@
 // 与顶层一致的同步双读端口启动内核，检查停机状态、寄存器和存储器结果。
 module tb_course;
     logic clk = 1'b0;
-    logic rst, start, stop;
-    logic [15:0] entry, limit;
-    logic running, done, fault;
-    logic [15:0] acc, mr, pc, ia, da, wd, iq, dq;
-    logic [31:0] cycles, retired;
-    logic dw;
-    logic [15:0] mem [0:255];
+    logic rst, start, stop;  // CPU复位、启动和停止激励
+    logic [15:0] entry, limit;  // 入口字地址及取指上界
+    logic running, done, fault;  // 被测CPU运行状态
+    logic [15:0] acc, mr, pc, ia, da, wd, iq, dq;  // CPU寄存器快照及主存接口
+    logic [31:0] cycles, retired;  // 周期与提交计数
+    logic dw;  // 模拟RAM写使能
+    logic [15:0] mem [0:255];  // 课程核模拟主存
     int tests;
 
-    cpu_course dut (.*);
+    cpu_course dut (.step_enable(1'b1), .debug_front(), .debug_br(), .*);
     always #5 clk = ~clk;
 
     // Exact contract expected by cpu_course: both read ports are synchronous;

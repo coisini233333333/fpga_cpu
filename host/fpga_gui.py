@@ -16,6 +16,7 @@ from tkinter import filedialog, ttk
 from serial.tools import list_ports
 
 from fpga_cpu_host.client import CpuStatus, FpgaClient, HostError, open_serial
+from watch_decode import instruction_view, micro_view
 
 # 所有内置示例和编译器路径都从仓库根目录解析，启动目录不会影响运行。
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,13 +31,74 @@ EXAMPLES = (
     ("条件跳转", "判断 12 ≥ 7", "branch.asm", 1),
 )
 # 这些状态值来自 image_loader.sv。界面只需区分可启动、运行中和结束态。
-PROFILES = {0: "course", 1: "advanced"}
+PROFILES = {0: "course"}
 ARMED, RUNNING, DONE = 3, 4, 5
 TERMINAL_STATES = {DONE: "正常停机", 6: "CPU 异常", 7: "已停止", 8: "板端错误"}
 RUN_TIMEOUT_S = 30
+WATCH_FIELDS = (
+    ("car", "CAR", 2), ("ir", "IR", 2), ("mar", "MAR", 2), ("mbr", "MBR", 4),
+    ("br", "BR", 4), ("uop", "微操作编号", 2), ("next_kind", "后继方式", 0),
+    ("next_target", "控制字目标", 2), ("acc", "ACC", 4), ("mr", "MR", 4),
+    ("pc", "PC", 2), ("cycles_low", "周期低字节", 2),
+)
 
 
-def run_program(port: str, source: Path, expected: int | None, events: Queue, stop: Event):
+def probe_board(port, events):
+    """只查询 HELLO，不改动板端程序和会话。"""
+    try:
+        with open_serial(port) as serial_port:
+            client = FpgaClient(serial_port, timeout_s=0.4, retries=2)
+            profile = client.hello()
+            events.put(("capability", profile == 0 and client.debug_capable and client.instruction_step_capable))
+    except (OSError, RuntimeError, ValueError) as error:
+        events.put(("log", f"未能识别 {port} · {error}"))
+    finally:
+        events.put(("probe_finished", None))
+
+
+def debug_loop(client, events, stop, commands):
+    """保持同一会话，串行处理 GUI 命令和板上按键后的快照。"""
+    snapshot = client.debug_snapshot()
+    # 第一个快照中的 CAR 是尚未执行的当前 CM 行，故没有“刚执行”行。
+    events.put(("watch", (snapshot, None)))
+    events.put(("debug_paused", None))
+    while snapshot["running"] and not stop.is_set():
+        try:
+            command = commands.get(timeout=0.2)
+        except Empty:
+            command = None
+        if stop.is_set():
+            break
+        if command == "resume":
+            if client.status().state == RUNNING:
+                try:
+                    client.debug_resume()
+                except HostError:
+                    if client.status().state not in TERMINAL_STATES:
+                        raise
+            break
+        if command in ("step", "instruction"):
+            # 板上按键也可能刚好完成最后一拍。
+            before = client.debug_snapshot()
+            executed_car = before["car"] if before["running"] else None
+            try:
+                snapshot = client.debug_snapshot(step=command == "step", instruction=command == "instruction") if before["running"] else before
+            except HostError:
+                if client.status().state not in TERMINAL_STATES:
+                    raise
+                snapshot = client.debug_snapshot()
+                executed_car = None
+        else:
+            snapshot = client.debug_snapshot()
+        # GUI 单步比较前后快照，板上按键轮询则显示最新的 CAR。
+        events.put(("watch", (snapshot, executed_car if command in ("step", "instruction") else None)))
+        if command in ("step", "instruction") and snapshot["running"]:
+            events.put(("debug_paused", None))
+    return snapshot
+
+
+
+def run_program(port: str, source: Path, expected: int | None, events: Queue, stop: Event, commands: Queue):
     """工作线程入口，完成编译、装载、运行、停止和结果读取。
 
     线程不直接调用任何 Tkinter 控件。它向 ``events`` 写入 ``log``、``running``、
@@ -54,7 +116,9 @@ def run_program(port: str, source: Path, expected: int | None, events: Queue, st
             client = FpgaClient(serial_port)
             profile = PROFILES.get(client.hello())
             if profile is None:
-                raise HostError("板端返回了未知的 CPU 配置。")
+                raise HostError("请烧录课程核位流。当前板端的 CPU 配置不受支持。")
+            debug = client.debug_capable and client.instruction_step_capable
+            events.put(("capability", debug))
             log(f"已连接 {port} · {profile} · 115200 baud")
             if source.suffix.lower() == ".cpp":
                 # C++ 在主机端降为当前板端 profile 支持的汇编，再统一汇编成镜像。
@@ -68,8 +132,12 @@ def run_program(port: str, source: Path, expected: int | None, events: Queue, st
             if status.state == ARMED:
                 if stop.is_set():
                     return
-                log("正在启动 CPU")
-                client.run()
+                if debug:
+                    client.debug_run()
+                    debug_loop(client, events, stop, commands)
+                else:
+                    log("正在启动 CPU")
+                    client.run()
             elif status.state != RUNNING and status.state not in TERMINAL_STATES:
                 raise HostError(f"校验后 CPU 状态异常（{status.state}）。")
             events.put(("running", None))
@@ -102,6 +170,8 @@ def run_program(port: str, source: Path, expected: int | None, events: Queue, st
                     deadline = time.monotonic() + 3
                 time.sleep(0.05)
             result = client.result()
+            if debug:
+                events.put(("watch", (client.debug_snapshot(), None)))
             events.put(("result", (result, expected)))
     except (OSError, RuntimeError, ValueError) as error:
         events.put(("error", str(error)))
@@ -118,6 +188,11 @@ class Uploader:
         self.values = {label: tk.StringVar(value="—") for label in ("ACC", "MR", "PC", "周期", "已提交")}
         self.events = Queue()
         self.stop = Event()
+        self.commands = Queue()
+        self.probing = False
+        self.detected_port = None
+        self.watch_values = {}
+        self.watch_ready = False
         self.busy = False
         self.actions = []
 
@@ -130,10 +205,11 @@ class Uploader:
         connection = ttk.Frame(root)
         connection.pack(fill="x")
         ttk.Label(connection, text="FPGA CPU", font=("Segoe UI", 22, "bold")).pack(side="left")
-        self.refresh = ttk.Button(connection, text="刷新", command=self.refresh_ports)
+        self.refresh = ttk.Button(connection, text="刷新", command=lambda: self.refresh_ports(force_probe=True))
         self.refresh.pack(side="right")
         self.ports = ttk.Combobox(connection, textvariable=self.port, state="readonly", width=11)
         self.ports.pack(side="right", padx=6)
+        self.ports.bind("<<ComboboxSelected>>", lambda _: self.refresh_ports())
         ttk.Label(connection, text="串口").pack(side="right")
 
         examples = ttk.LabelFrame(root, text="板载 CPU 测试", padding=10)
@@ -152,7 +228,7 @@ class Uploader:
 
         files = ttk.Frame(root)
         files.pack(fill="x", pady=(3, 12))
-        upload = ttk.Button(files, text="打开文件并下载运行…", command=self.choose)
+        upload = ttk.Button(files, text="打开程序…", command=self.choose)
         upload.pack(side="left")
         self.actions.append(upload)
         ttk.Label(files, text="汇编 .asm / .s   ·   受限 C++ .cpp").pack(side="left", padx=10)
@@ -169,7 +245,35 @@ class Uploader:
             ttk.Label(results, text=label).grid(row=1, column=col)
             ttk.Label(results, textvariable=value, font=("Consolas", 13, "bold")).grid(row=2, column=col)
 
+        self.watch = ttk.LabelFrame(root, text="Watch · CPU 寄存器", padding=8)
+        controls = ttk.Frame(self.watch)
+        controls.grid(row=0, column=0, columnspan=8, sticky="ew", pady=(0, 6))
+        self.step_button = ttk.Button(controls, text="微操作步进", state="disabled",
+                                      command=lambda: self.debug_command("step"))
+        self.step_button.pack(side="left")
+        self.instruction_button = ttk.Button(controls, text="指令步进", state="disabled",
+                                             command=lambda: self.debug_command("instruction"))
+        self.instruction_button.pack(side="left", padx=(8, 0))
+        self.resume_button = ttk.Button(controls, text="运行到结束", state="disabled",
+                                        command=lambda: self.debug_command("resume"))
+        self.resume_button.pack(side="left", padx=8)
+        ttk.Label(self.watch, text="指令").grid(row=1, column=0, sticky="nw")
+        self.instruction_value = ttk.Label(self.watch, text="—", wraplength=650)
+        self.instruction_value.grid(row=1, column=1, columnspan=7, sticky="w", padx=(4, 0))
+        ttk.Label(self.watch, text="微操作").grid(row=2, column=0, sticky="nw")
+        self.micro_value = ttk.Label(self.watch, text="—", wraplength=650)
+        self.micro_value.grid(row=2, column=1, columnspan=7, sticky="w", padx=(4, 0), pady=(2, 5))
+        for index, (key, label, _) in enumerate(WATCH_FIELDS):
+            row, col = divmod(index, 4)
+            self.watch.columnconfigure(col * 2 + 1, weight=1)
+            ttk.Label(self.watch, text=label).grid(row=row+3, column=col*2, sticky="w")
+            value = ttk.Label(self.watch, text="—", font=("Consolas", 11), width=8)
+            value.grid(row=row+3, column=col*2+1, sticky="w", padx=(4, 12))
+            self.watch_values[key] = value
+        self.last_watch = None
+
         log_frame = ttk.LabelFrame(root, text="下载与运行日志", padding=6)
+        self.log_frame = log_frame
         log_frame.pack(fill="both", expand=True, pady=(10, 0))
         self.log = tk.Text(log_frame, height=5, state="disabled", wrap="word", borderwidth=0, padx=5)
         scroll = ttk.Scrollbar(log_frame, command=self.log.yview)
@@ -181,7 +285,7 @@ class Uploader:
         self.refresh_ports()
         window.after(50, self.drain_events)
 
-    def refresh_ports(self):
+    def refresh_ports(self, *, force_probe=False):
         """重新枚举串口，优先选择 FTDI 的第一个端口。"""
         devices = sorted(list_ports.comports(), key=lambda port: port.device)
         names = [port.device for port in devices]
@@ -190,11 +294,70 @@ class Uploader:
             preferred = next((port.device for port in devices if port.vid == 0x0403), "")
             self.port.set(preferred or (names[0] if names else ""))
         for button in self.actions:
-            button.configure(state="normal" if names else "disabled")
+            button.configure(state="normal" if names and not self.probing and not self.busy else "disabled")
         if not names:
             self.activity.set("未检测到串口。连接板卡后点击刷新。")
         elif self.activity.get().startswith("未检测到串口"):
             self.activity.set("等待选择程序")
+
+        if self.port.get() and not self.busy and not self.probing and (
+            force_probe or self.port.get() != self.detected_port
+        ):
+            self.detected_port = self.port.get()
+            self.probing = True
+            self.show_capability(False)
+            self.clear_watch()
+            self.ports.configure(state="disabled")
+            self.refresh.configure(state="disabled")
+            for button in self.actions:
+                button.configure(state="disabled")
+            Thread(target=probe_board, args=(self.detected_port, self.events), daemon=True).start()
+        elif not names:
+            self.detected_port = None
+            self.show_capability(False)
+
+    def show_capability(self, enabled):
+        if enabled and not self.watch.winfo_manager():
+            self.watch.pack(before=self.log_frame, fill="x", pady=(10, 0))
+            self.window.geometry("790x740")
+        elif not enabled and self.watch.winfo_manager():
+            self.watch.pack_forget()
+
+    def set_debug_buttons(self, enabled):
+        self.watch_ready = enabled
+        for button in (self.step_button, self.instruction_button, self.resume_button):
+            button.configure(state="normal" if enabled else "disabled")
+
+    def clear_watch(self):
+        self.last_watch = None
+        self.instruction_value.configure(text="—")
+        self.micro_value.configure(text="—")
+        for value in self.watch_values.values():
+            value.configure(text="—", foreground="")
+
+    def debug_command(self, command):
+        if self.watch_ready:
+            self.set_debug_buttons(False)
+            self.commands.put(command)
+
+    def update_watch(self, snapshot, executed_car=None):
+        """同步原始寄存器和由 CAR/IR/MBR 推导的调试说明。
+
+        ``executed_car`` 仅由本窗口的“单步”按钮提供，表示本次快照之前
+        刚刚走过的控制存储器行；普通轮询不可推断该信息。
+        """
+        if snapshot == self.last_watch and executed_car is None:
+            return
+        for key, _, width in WATCH_FIELDS:
+            value = snapshot[key]
+            changed = self.last_watch is not None and value != self.last_watch[key]
+            self.watch_values[key].configure(
+                text=f"{value:0{width}X}H" if width else str(int(value)),
+                foreground="#1765a5" if changed else "",
+            )
+        self.instruction_value.configure(text=instruction_view(snapshot))
+        self.micro_value.configure(text=micro_view(snapshot, executed_car))
+        self.last_watch = snapshot
 
     def choose(self):
         """显示文件选择器，并把所选源文件交给后台任务。"""
@@ -214,10 +377,12 @@ class Uploader:
 
     def start(self, source: Path, expected: int | None = None):
         """锁定下载入口并创建一次后台运行任务。"""
-        if self.busy or not self.port.get():
+        if self.busy or self.probing or not self.port.get():
             return
         self.busy = True
         self.stop.clear()
+        self.commands = Queue()
+        self.clear_watch()
         self.refresh.configure(state="disabled")
         self.ports.configure(state="disabled")
         for button in self.actions:
@@ -228,13 +393,14 @@ class Uploader:
         self.append_log(f"打开 {source}")
         # daemon 线程不会阻止应用退出，close() 会先请求其停止。
         Thread(
-            target=run_program, args=(self.port.get(), source, expected, self.events, self.stop),
+            target=run_program, args=(self.port.get(), source, expected, self.events, self.stop, self.commands),
             daemon=True,
         ).start()
 
     def request_stop(self):
         """通知工作线程在下一轮状态轮询中发送 STOP。"""
         self.stop.set()
+        self.set_debug_buttons(False)
         self.stop_button.configure(state="disabled")
 
     def show_result(self, status: CpuStatus, expected: int | None):
@@ -259,7 +425,27 @@ class Uploader:
                 break
             if kind == "log":
                 self.append_log(data)
+            elif kind == "capability":
+                self.show_capability(data)
+            elif kind == "probe_finished":
+                self.probing = False
+                self.ports.configure(state="readonly")
+                self.refresh.configure(state="normal")
+                self.refresh_ports()
+            elif kind == "watch":
+                # 保留直接传快照的兼容形式，便于离线 GUI 测试。
+                if isinstance(data, tuple):
+                    self.update_watch(*data)
+                else:
+                    self.update_watch(data)
+            elif kind == "debug_paused":
+                if not self.stop.is_set():
+                    self.activity.set("调试暂停 · 可单步或运行到结束")
+                    self.set_debug_buttons(True)
+                    self.stop_button.configure(state="normal")
             elif kind == "running":
+                self.set_debug_buttons(False)
+                self.activity.set("正在运行")
                 self.stop_button.configure(state="normal" if not self.stop.is_set() else "disabled")
             elif kind == "result":
                 self.show_result(*data)
@@ -270,6 +456,7 @@ class Uploader:
                 self.activity.set("操作失败，请查看日志")
                 self.append_log(data)
             elif kind == "finished":
+                self.set_debug_buttons(False)
                 self.busy = False
                 if self.closing:
                     self.window.destroy()

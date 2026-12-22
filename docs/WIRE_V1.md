@@ -38,7 +38,7 @@ COBS 解码后的帧如下。CRC 覆盖从 `version` 到 payload 的全部字节
 
 | 编号 | 命令 | 请求 payload | 成功回复的附加 payload | 允许状态 |
 | ---: | --- | --- | --- | --- |
-| `0x01` | `HELLO` | 空，会话和序号均为 0 | `profile:u8`，课程为 0，高级为 1 | 任意 |
+| `0x01` | `HELLO` | 空，会话和序号均为 0 | `profile:u8, capabilities:u8`，课程核返回 0 | 任意 |
 | `0x02` | `BEGIN_LOAD` | `entry_word:u16, image_words:u16, image_crc32:u32` | 空 | 未运行 |
 | `0x03` | `WRITE_BLOCK` | `offset_bytes:u32, data:2..252 bytes` | 空 | `LOADING` |
 | `0x04` | `END_LOAD` | 空 | 空 | `LOADING` |
@@ -48,14 +48,19 @@ COBS 解码后的帧如下。CRC 覆盖从 `version` 到 payload 的全部字节
 | `0x08` | `STOP` | 空 | 空 | `RUNNING` |
 | `0x09` | `RESET` | 空 | 空 | 任意 |
 | `0x0A` | `RESULT` | 空 | 运行快照 | 任意 |
+| `0x0B` | `DEBUG_RUN` | 空 | 空 | `ARMED` |
+| `0x0C` | `DEBUG_STEP` | 空 | 微程序快照 | 课程核调试运行中 |
+| `0x0D` | `DEBUG_READ` | 空 | 微程序快照 | 课程核调试暂停或 CPU 已停止 |
+| `0x0E` | `DEBUG_RESUME` | 空 | 空 | 课程核调试运行中 |
+| `0x0F` | `DEBUG_INSTRUCTION` | 空 | 微程序快照 | 课程核调试运行中 |
 
 ### HELLO
 
-上位机连接后首先发送 HELLO。返回的 `profile` 决定应使用课程核还是高级核的指令编码和镜像上限。不能假设已连接 bitstream 的 profile。
+上位机连接后发送 HELLO。课程核返回 `profile=0`，`capabilities=03H`。位 0 为 Watch 与微操作步进，位 1 为指令步进。
 
 ### BEGIN_LOAD、WRITE_BLOCK 和 END_LOAD
 
-`BEGIN_LOAD` 声明入口字地址、完整镜像字数和镜像 CRC。它清除当前写入进度，并复位 CPU。高级 profile 限制 `image_words ≤ 0xFFF0`，课程 profile 限制 `image_words ≤ 256`，入口必须小于镜像字数。
+`BEGIN_LOAD` 声明入口字地址、完整镜像字数和镜像 CRC。它清除当前写入进度，并复位 CPU。课程核限制 `image_words ≤ 256`，入口必须小于镜像字数。
 
 `WRITE_BLOCK` 的数据必须是偶数字节，`offset_bytes` 必须等于此前已经成功写入的字节数。加载器拒绝空洞、重叠和越过 `image_words*2` 的写入。每两个字节按 `data[0]` 为低字节、`data[1]` 为高字节写入一个 16 位 RAM 字。
 
@@ -84,6 +89,27 @@ RUN 仅接受已通过整镜像 CRC 的 `ARMED` 状态。加载器向 CPU 输出
 STOP 仅接受 `RUNNING` 状态。它置位停止请求，CPU 在其定义的安全点完成协作停止，状态随后变为 `STOPPED`。收到 STOP 的 ACK 只说明请求已提交，主机应继续轮询 STATUS 直到不再处于 RUNNING。
 
 RESET 使 CPU 复位并清除停止请求，加载器回到 IDLE。它不会逐字清零 RAM，因此调试时可在 RESET 后通过新的 `BEGIN_LOAD` 覆盖所需镜像。
+
+### 调试命令和快照
+
+`DEBUG_RUN` 启动后暂停在 CAR=`00H`。`DEBUG_STEP` 放行一拍。`DEBUG_INSTRUCTION` 从当前微步骤运行直到 `retired` 增加或 CPU 停机。`DEBUG_READ` 读取快照。`DEBUG_RESUME` 恢复连续执行。重复的步进请求沿用会话重传规则，重发会回包且不会推进 CPU。
+
+附加快照负载为 19 字节，多字节字段采用小端序。
+
+| 偏移 | 字段 | 类型 | 含义 |
+| ---: | --- | --- | --- |
+| 0 | `state` | u8 | 加载器状态 |
+| 1 | `acc` | u16 | 累加器 |
+| 3 | `mr` | u16 | 乘积高半字 |
+| 5 | `pc` | u16 | 8 位 PC 零扩展 |
+| 7 | `car` | u8 | 位 0 至 4 为 CAR |
+| 8 | `ir` | u8 | 操作码 |
+| 9 | `mar` | u16 | 8 位 MAR 零扩展 |
+| 11 | `mbr` | u16 | 机器指令缓冲 |
+| 13 | `cm` | u16 | 位 0–5 是 uop，6–10 是 next_target，11–12 是 next_kind |
+| 15 | `br` | u16 | 数据操作数 |
+| 17 | `flags` | u8 | 位 1/2/3/4 对应 running、done、fault、debug_mode |
+| 18 | `cycles_low` | u8 | 运行周期数低 8 位 |
 
 ## 状态和错误码
 

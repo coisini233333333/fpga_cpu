@@ -14,27 +14,27 @@ module tb_differential;
     localparam integer MAX_CYCLES = 4000;
 
     logic clk = 1'b0;
-    logic rst, start, stop;
-    logic [15:0] entry, limit;
-    logic running, done, fault;
-    logic [15:0] acc, mr, pc, ia, da, wd, iq, dq;
-    logic dw;
-    logic [31:0] cycles, retired;
-    logic [15:0] expected_acc, expected_mr, expected_pc;
+    logic rst, start, stop;  // CPU复位、启动和停止激励
+    logic [15:0] entry, limit;  // 入口字地址及取指上界
+    logic running, done, fault;  // 被测CPU运行状态
+    logic [15:0] acc, mr, pc, ia, da, wd, iq, dq;  // CPU寄存器快照及主存接口
+    logic dw;  // 模拟RAM写使能
+    logic [31:0] cycles, retired;  // 周期与提交计数
+    logic [15:0] expected_acc, expected_mr, expected_pc;  // 参考模型寄存器预期值
     logic [31:0] expected_retired;
-    logic [15:0] expected_data [0:DATA_WORDS-1];
+    logic [15:0] expected_data [0:DATA_WORDS-1];  // 参考模型数据内存预期值
     logic [15:0] image_words;
     integer case_index, data_index, errors;
 
 `ifdef COURSE
     localparam string PROFILE_NAME = "course";
-    logic [15:0] mem [0:255];
-    cpu_course dut (.*);
+    logic [15:0] mem [0:255];  // 课程核模拟主存
+    cpu_course dut (.step_enable(1'b1), .debug_front(), .debug_br(), .*);
 `else
     localparam string PROFILE_NAME = "advanced";
-    logic [15:0] imem [0:65535];
-    logic [15:0] dmem [0:65535];
-    cpu_advanced dut (.*);
+    logic [15:0] imem [0:65535];  // 模拟指令存储器
+    logic [15:0] dmem [0:65535];  // 模拟数据存储器
+    cpu_advanced dut (.step_enable(1'b1), .debug_front(), .debug_rob(), .*);
 `endif
 
     always #5 clk = ~clk;

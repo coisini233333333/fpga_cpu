@@ -2,7 +2,7 @@
 
 [返回项目首页](../../README.md) · [高级 CPU](../advanced/README.md) · [板级 SoC](../soc/README.md) · [课程核源码](cpu_course.v)
 
-`cpu_course` 是与课程实验一致的简化 CPU。它使用 16 位数据字、8 位 PC 和 MAR、ACC 与 MR 寄存器，以及由控制地址寄存器 CAR 驱动的微程序控制器。它适合用波形逐拍观察取指、取数和运算。顶层的 `ADVANCED` 参数选择高级核或本核，两者共享相同的控制与 RAM 接口。
+`cpu_course` 是与课程实验一致的简化 CPU。它使用 16 位数据字、8 位 PC 和 MAR、ACC 与 MR 寄存器，以及由控制地址寄存器 CAR 驱动的微程序控制器。它适合用波形逐拍观察取指、取数和运算。HX7A75C 顶层使用本核。
 
 ## 快速开始与边界
 

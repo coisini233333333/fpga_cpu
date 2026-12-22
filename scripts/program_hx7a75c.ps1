@@ -1,11 +1,12 @@
 param(
     [string]$Vivado = 'G:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat',
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$DebugBitstream
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$bitstream = Join-Path $root 'build/hx7a75c_micro/fpga_cpu_advanced_hx7a75c_ila.bit'
+$bitstream = Join-Path $root 'build/hx7a75c_course/fpga_cpu_course_hx7a75c.bit'
 $tcl = Join-Path $PSScriptRoot 'program_hx7a75c.tcl'
 $stage = $null
 

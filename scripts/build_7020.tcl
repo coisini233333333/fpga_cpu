@@ -1,7 +1,7 @@
 # Navigator 7020 参考板的批处理构建入口。
 # 例子 vivado -mode batch -source scripts/build_7020.tcl -tclargs advanced
-if {$argc != 1 || [lindex $argv 0] ni {course advanced}} {
-    error "Specify exactly one profile: course or advanced"
+if {$argc != 1 || [lindex $argv 0] ni {course}} {
+    error "Specify exactly one profile: course"
 }
 # profile 选择课程核或高级核，输出互相隔离以保留可追溯的构建结果。
 set profile [lindex $argv 0]
@@ -18,7 +18,7 @@ foreach file [lsort [concat [glob [file join $root rtl soc *.sv]] \
 }
 # 读取参考板时钟和外设引脚约束。
 read_xdc [file join $root boards navigator7020.xdc]
-synth_design -top fpga_cpu_top -part $part -generic ADVANCED=[expr {$profile eq "advanced"}]
+synth_design -top fpga_cpu_top_7020 -part $part
 # 保留综合网表和实现后资源报告，便于定位资源变化发生的阶段。
 report_utilization -file [file join $out utilization_synth.rpt]
 opt_design

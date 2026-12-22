@@ -32,19 +32,22 @@ module cpu_course (
     output wire        dw,
     output wire [15:0] wd,
     input  wire [15:0] iq,
+    input  wire        step_enable,
+    output wire [63:0] debug_front,
+    output wire [15:0] debug_br,
     input  wire [15:0] dq
 );
     // Architectural and datapath registers.  ACC, MR and PC are exported as
     // processor state.  MAR, MBR, IR and BR are internal registers which make
     // the fetch/read/execute sequence visible in simulation and on the ILA.
-    reg [15:0] acc_r;
-    reg [15:0] mr_r;
-    reg [15:0] br_r;
-    reg [15:0] mbr_r;
-    reg [7:0]  pc_r;
-    reg [7:0]  mar_r;
-    reg [7:0]  ir_r;
-    reg        start_q;
+    reg [15:0] acc_r;  // 累加器、乘积低半字
+    reg [15:0] mr_r;  // 乘积高半字
+    reg [15:0] br_r;  // 数据口读回的操作数
+    reg [15:0] mbr_r;  // 主存返回的指令字
+    reg [7:0]  pc_r;  // 课程核的八位程序字地址
+    reg [7:0]  mar_r;  // 当前主存字地址
+    reg [7:0]  ir_r;  // 已取指令的操作码
+    reg        start_q;  // 上拍启动电平，用于检测上升沿
     // Explicit sign extension keeps the product width independent of
     // expression-sizing rules in different Verilog simulators/synthesizers.
     wire signed [31:0] mpy_lhs = { {16{acc_r[15]}}, acc_r };
@@ -56,10 +59,10 @@ module cpu_course (
     // while every instruction action is issued by a control-store uop.
     // `uop` controls data movement or ALU work.  `next_kind` and `next_target`
     // control only CAR, like a small next-address generator.
-    reg [4:0] car;
-    reg [5:0] uop;
-    reg [1:0] next_kind;
-    reg [4:0] next_target;
+    reg [4:0] car;  // 当前微地址
+    reg [5:0] uop;  // 控制存储器输出的微操作
+    reg [1:0] next_kind;  // 下一微地址选择方式
+    reg [4:0] next_target;  // 控制字指定的跳转微地址
 
     // Kinds of control-store transition.
     localparam [1:0] NK_SEQ       = 2'd0;
@@ -120,7 +123,7 @@ module cpu_course (
     // synchronous data RAM; C_BR_FROM_DQ samples its registered response.
     // The default makes an unlisted CAR value fault deterministically instead
     // of accidentally executing a neighbouring microprogram sequence.
-    always @* begin
+    always @* begin  // 按CAR组合读取控制表
         uop         = U_FAULT;
         next_kind   = NK_JUMP;
         next_target = C_FAULT;
@@ -229,17 +232,20 @@ module cpu_course (
     // Instruction address uses PC only in the fetch-address microcycle.  The
     // remaining cycles expose MAR, which lets the same external dual-port RAM
     // service instruction fetch and data access with separate read ports.
-    assign ia = {8'h00, (car == C_FETCH ? pc_r : mar_r)};
-    assign da = {8'h00, mar_r};
-    assign dw = running && (car == C_STORE);
-    assign wd = acc_r;
+    assign ia = {8'h00, (car == C_FETCH ? pc_r : mar_r)};  // A口取指，首拍选PC，其余选MAR
+    assign da = {8'h00, mar_r};  // B口数据地址取自MAR
+    assign dw = step_enable && running && (car == C_STORE);  // 运行中仅STORE微步骤允许写入
+    assign wd = acc_r;  // B口写入ACC
+    // 保留原有快照长度，课程核尾部字用于 BR。
+    assign debug_front = {3'b0, next_kind, next_target, uop, mbr_r, 8'b0, mar_r, ir_r, 3'b0, car};
+    assign debug_br = br_r;
     assign acc = acc_r;
     assign mr = mr_r;
     assign pc = {8'h00, pc_r};
 
     // One microcycle is executed per rising edge while `running` is true.
     // The case statement below is the data-path half of the microprogram.
-    always @(posedge clk) begin
+    always @(posedge clk) begin  // 时钟沿执行微操作并推进CAR
         if (rst) begin
             running <= 1'b0;
             done    <= 1'b0;
@@ -281,7 +287,7 @@ module cpu_course (
                     pc_r    <= entry[7:0];
                     running <= 1'b1;
                 end
-            end else if (running) begin
+            end else if (running && step_enable) begin
                 cycles <= cycles + 32'd1;
                 case (uop)
                     // Fetch path.  The RAM sees PC at 00, returns the word at

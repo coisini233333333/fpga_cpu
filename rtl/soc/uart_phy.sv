@@ -3,21 +3,21 @@
 // 接口在字节层握手。接收完成时 rx_valid 脉冲一个 clk，发送端仅在
 // tx_ready 为高时接收 send/tx_valid 组合，因此上层无需了解逐位时序。
 module uart_phy #(parameter integer TICKS=434)(
-    input clk, rst, rx, output reg tx,
-    output reg [7:0] received, output reg rx_valid,
-    input [7:0] send, input tx_valid, output tx_ready
+    input clk, rst, rx, output reg tx,  // 时钟、复位及串行收发引脚
+    output reg [7:0] received, output reg rx_valid,  // 已接收字节及单拍有效标志
+    input [7:0] send, input tx_valid, output tx_ready  // 发送字节及有效与就绪握手
 );
     localparam W=$clog2(TICKS+1);
     // UART RX 与 clk 异步。两级同步器只处理亚稳态风险，位中心采样由
     // 后续 receiving/rx_timer 状态机完成。
-    (* ASYNC_REG="TRUE" *) reg rx_meta, rx_sync;
-    reg [W-1:0] rx_timer, tx_timer;
-    reg [3:0] rx_bit, tx_left;
-    reg [7:0] shift_in;
-    reg [9:0] shift_out;
-    reg receiving;
+    (* ASYNC_REG="TRUE" *) reg rx_meta, rx_sync;  // RX两级时钟域同步
+    reg [W-1:0] rx_timer, tx_timer;  // RX采样与TX位宽倒计时
+    reg [3:0] rx_bit, tx_left;  // RX当前位序与TX剩余位数
+    reg [7:0] shift_in;  // RX字节移位缓冲
+    reg [9:0] shift_out;  // TX串行移位缓冲
+    reg receiving;  // RX帧进行中
     // tx_left 为待输出的起始位、8 数据位和停止位总数。
-    assign tx_ready = tx_left == 0;
+    assign tx_ready = tx_left == 0;  // 发送端空闲时接收下一字节
     always @(posedge clk) begin
         rx_meta <= rx;
         rx_sync <= rx_meta;

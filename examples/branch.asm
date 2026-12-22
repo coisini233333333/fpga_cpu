@@ -1,13 +1,15 @@
-; 高级版条件分支示例。最终 ACC 为 1，因为 12 - 7 >= 0。
+; 课程核条件跳转，12 - 7 非负，ACC=0001H。
 .entry start
 start:
-  LDI 12
-  SUB16 threshold
-  JMPGEZ16 at_least
-  LDI 0
+  LOAD value
+  SUB threshold
+  JMPGEZ at_least
+  LOAD zero
   HALT
 at_least:
-  LDI 1
+  LOAD one
   HALT
-; 常量位于同一主存镜像，LDI 之后由 SUB16 经 RAM 读取。
+value: .word 12
 threshold: .word 7
+zero: .word 0
+one: .word 1

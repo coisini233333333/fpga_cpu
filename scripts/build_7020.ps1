@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('course','advanced')] [string]$Profile='advanced',
+    [ValidateSet('course')] [string]$Profile='course',
     [string]$VivadoBin='G:\AMDDesignTools\2025.2\Vivado\bin'
 )
 # 此包装器为 Navigator 构建提供干净的 ASCII 临时目录、输入指纹和清晰的产物目录。

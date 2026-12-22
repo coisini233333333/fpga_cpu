@@ -18,7 +18,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Compile the fpga_cpu restricted C++ teaching subset")
     parser.add_argument("source", type=Path, help="输入 C++ 源文件")
-    parser.add_argument("--profile", choices=("course", "advanced"), default="course",
+    parser.add_argument("--profile", choices=("course",), default="course",
                         help="目标 CPU 配置")
     parser.add_argument("-o", "--output", type=Path, required=True,
                         help="输出前缀，不带扩展名")

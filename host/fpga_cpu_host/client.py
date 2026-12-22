@@ -64,6 +64,8 @@ class FpgaClient:
         self.session_id = 0
         self.next_seq = 0
         self.profile: int | None = None
+        self.debug_capable = False
+        self.instruction_step_capable = False
         self._rx = b""
         self._pending: list[Frame] = []
 
@@ -122,6 +124,8 @@ class FpgaClient:
         body = self._request(HELLO, session=0, seq=0)
         if len(body) < 1:
             raise HostError("HELLO ACK lacks profile byte")
+        self.debug_capable = len(body) >= 2 and bool(body[1] & 1)
+        self.instruction_step_capable = len(body) >= 2 and bool(body[1] & 2)
         self.profile = body[0]
         return self.profile
 
@@ -169,6 +173,32 @@ class FpgaClient:
         if len(body) != 2:
             raise HostError("READ_BLOCK response should contain one u16 word")
         return struct.unpack("<H", body)[0]
+
+    def debug_run(self) -> None:
+        """启动高级核并暂停在首个微步骤前。"""
+        self._request(DEBUG_RUN)
+
+    def debug_snapshot(self, *, step: bool = False, instruction: bool = False) -> dict[str, int | bool]:
+        """读取课程核快照，也可先执行一个微操作或完成一条指令。"""
+        if step and instruction:
+            raise ValueError("Choose either a microstep or an instruction step")
+        if instruction and not self.instruction_step_capable:
+            raise HostError("The connected bitstream does not support instruction stepping")
+        command = DEBUG_INSTRUCTION if instruction else DEBUG_STEP if step else DEBUG_READ
+        body = self._request(command)
+        if len(body) != 19:
+            raise HostError(f"invalid debug snapshot length {len(body)}")
+        state, acc, mr, pc, car, ir, mar, mbr, cm, br, flags, tick = struct.unpack(
+            "<BHHHBBHHHHBB", body
+        )
+        return dict(state=state, acc=acc, mr=mr, pc=pc, car=car & 31, ir=ir, mar=mar,
+                    mbr=mbr, br=br, uop=cm & 63, next_target=(cm >> 6) & 31,
+                    next_kind=(cm >> 11) & 3, fault=bool(flags & 8), done=bool(flags & 4),
+                    running=bool(flags & 2), cycles_low=tick)
+
+    def debug_resume(self) -> None:
+        """恢复连续运行。"""
+        self._request(DEBUG_RESUME)
 
     def run(self) -> None: self._request(RUN)
     def stop(self) -> None: self._request(STOP)
